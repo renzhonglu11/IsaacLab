@@ -9,10 +9,12 @@
 #
 #   bash scripts/reinforcement_learning/rsl_rl/train_velstand_nav.sh
 #
-# The task is NVIDIA's tutorial unchanged; only the walking policy differs. Settings, as variables
-# in front of the command:
+# The task code is NVIDIA's tutorial unchanged. Besides the walking policy, the slowest requested
+# speed differs: velstand often fails to start walking at the tutorial's 0.15 m/s.
+# Settings, as variables in front of the command:
 #   NUM_ENVS=4096   MAX_ITERS=3000   the tutorial's smaller configuration
 #   EPISODE_S=20                     the tutorial's episode length [s]
+#   MIN_SPEED=0.2                    slowest requested speed [m/s]; the tutorial uses 0.15
 #   SEED=42   SESSION=nav   RUN_NAME=velstand_ep20
 #   WALKER=/root/policies/velstand/policy.pt   BACKUP_DIR=/workspace   BACKUP_EVERY=300
 #   LOGGER=wandb                     or tensorboard; wandb writes the TensorBoard files too
@@ -24,7 +26,7 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 SELF="$ROOT/scripts/reinforcement_learning/rsl_rl/$(basename "${BASH_SOURCE[0]}")"
-export NUM_ENVS=${NUM_ENVS:-4096} MAX_ITERS=${MAX_ITERS:-3000} EPISODE_S=${EPISODE_S:-20} SEED=${SEED:-42}
+export NUM_ENVS=${NUM_ENVS:-4096} MAX_ITERS=${MAX_ITERS:-3000} EPISODE_S=${EPISODE_S:-20} MIN_SPEED=${MIN_SPEED:-0.2} SEED=${SEED:-42}
 export SESSION=${SESSION:-nav} RUN_NAME=${RUN_NAME:-velstand_ep$EPISODE_S}
 export WALKER=${WALKER:-/root/policies/velstand/policy.pt} BACKUP_DIR=${BACKUP_DIR:-/workspace} BACKUP_EVERY=${BACKUP_EVERY:-300}
 export LOGGER=${LOGGER:-wandb} WANDB_PROJECT=${WANDB_PROJECT:-microduck-nav} WANDB_MODE=${WANDB_MODE:-online}
@@ -60,11 +62,11 @@ sys.exit("no saved login") if wandb.api.api_key is None else print(wandb.Api(tim
     mkdir -p logs
     # A running tmux server does not pass on new variables, so spell them out.
     variables=()
-    for name in NUM_ENVS MAX_ITERS EPISODE_S SEED SESSION RUN_NAME WALKER BACKUP_DIR BACKUP_EVERY LOGGER WANDB_PROJECT WANDB_MODE LOG; do
+    for name in NUM_ENVS MAX_ITERS EPISODE_S MIN_SPEED SEED SESSION RUN_NAME WALKER BACKUP_DIR BACKUP_EVERY LOGGER WANDB_PROJECT WANDB_MODE LOG; do
         variables+=("$name=${!name}")
     done
     tmux new-session -d -s "$SESSION" "$(printf '%q ' env "${variables[@]}" bash "$SELF" --inside-tmux)"
-    echo "Training started in tmux session '$SESSION': $NUM_ENVS envs, $MAX_ITERS iterations, ${EPISODE_S}s episodes."
+    echo "Training started in tmux session '$SESSION': $NUM_ENVS envs, $MAX_ITERS iterations, ${EPISODE_S}s episodes, requests from $MIN_SPEED m/s."
     echo "  watch:        tmux attach -t $SESSION     (leave with Ctrl-b, then d; training continues)"
     echo "  watch log:    tail -f $LOG"
     echo "  stop:         attach, then Ctrl-C"
@@ -98,6 +100,7 @@ command=("${uv_run[@]}" isaaclab train
     --logger "$LOGGER" --log_project_name "$WANDB_PROJECT" presets=backlash
     "env.actions.joint_pos.policy_path=$WALKER"
     "env.episode_length_s=$EPISODE_S"
+    "env.commands.base_velocity.forward_min_speed=$MIN_SPEED"
     "env.sim.physics.collision_cfg.max_triangle_pairs=$((320000000 * scale / 16384))"
     "env.sim.physics.collision_cfg.rigid_contact_max=$((16000000 * scale / 16384))")
 {
