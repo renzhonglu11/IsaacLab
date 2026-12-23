@@ -15,6 +15,10 @@
 #   EPISODE_S=20                     the tutorial's episode length [s]
 #   SEED=42   SESSION=nav   RUN_NAME=velstand_ep20
 #   WALKER=/root/policies/velstand/policy.pt   BACKUP_DIR=/workspace   BACKUP_EVERY=300
+#   LOGGER=wandb                     or tensorboard; wandb writes the TensorBoard files too
+#   WANDB_PROJECT=microduck-nav      WANDB_MODE=online (offline: keep the wandb files local)
+#
+# wandb needs one login per machine: uv run --frozen --extra wandb wandb login
 
 set -euo pipefail
 
@@ -23,7 +27,10 @@ SELF="$ROOT/scripts/reinforcement_learning/rsl_rl/$(basename "${BASH_SOURCE[0]}"
 export NUM_ENVS=${NUM_ENVS:-4096} MAX_ITERS=${MAX_ITERS:-3000} EPISODE_S=${EPISODE_S:-20} SEED=${SEED:-42}
 export SESSION=${SESSION:-nav} RUN_NAME=${RUN_NAME:-velstand_ep$EPISODE_S}
 export WALKER=${WALKER:-/root/policies/velstand/policy.pt} BACKUP_DIR=${BACKUP_DIR:-/workspace} BACKUP_EVERY=${BACKUP_EVERY:-300}
+export LOGGER=${LOGGER:-wandb} WANDB_PROJECT=${WANDB_PROJECT:-microduck-nav} WANDB_MODE=${WANDB_MODE:-online}
 EXPERIMENT=microduck_obstacle_avoidance_tof_flat_backlash
+uv_run=(uv run --frozen)
+[ "$LOGGER" != wandb ] || uv_run+=(--extra wandb)
 cd "$ROOT"
 
 if [ "${1:-}" != --inside-tmux ]; then
@@ -36,11 +43,24 @@ if [ "${1:-}" != --inside-tmux ]; then
         echo "  remove it:   tmux kill-session -t $SESSION   (stops a run that is still training)"
         exit 1
     fi
+    if [ "$LOGGER" = wandb ] && [ "$WANDB_MODE" = online ]; then
+        # Only a saved login counts: a key in this shell's environment may not reach the tmux session.
+        account=$(env -u WANDB_API_KEY "${uv_run[@]}" python -c '
+import sys, wandb
+sys.exit("no saved login") if wandb.api.api_key is None else print(wandb.Api(timeout=30).viewer.username)
+' 2>/dev/null) || {
+            echo "wandb is not logged in, or its server did not accept the login. Log in once, then start again:"
+            echo "  cd $ROOT && ${uv_run[*]} wandb login"
+            echo "To train without wandb, put LOGGER=tensorboard in front of the start command."
+            exit 1
+        }
+        echo "wandb: logged in as $account, project '$WANDB_PROJECT'."
+    fi
     export LOG="$ROOT/logs/${RUN_NAME}_$(date +%Y-%m-%d_%H-%M-%S).log"
     mkdir -p logs
     # A running tmux server does not pass on new variables, so spell them out.
     variables=()
-    for name in NUM_ENVS MAX_ITERS EPISODE_S SEED SESSION RUN_NAME WALKER BACKUP_DIR BACKUP_EVERY LOG; do
+    for name in NUM_ENVS MAX_ITERS EPISODE_S SEED SESSION RUN_NAME WALKER BACKUP_DIR BACKUP_EVERY LOGGER WANDB_PROJECT WANDB_MODE LOG; do
         variables+=("$name=${!name}")
     done
     tmux new-session -d -s "$SESSION" "$(printf '%q ' env "${variables[@]}" bash "$SELF" --inside-tmux)"
@@ -53,6 +73,7 @@ if [ "${1:-}" != --inside-tmux ]; then
 fi
 
 # ---- inside tmux ----
+export WANDB_DIR="$ROOT/logs" # git ignores logs/
 touch "$LOG"
 backup() {
     local run
@@ -70,10 +91,11 @@ backup_loop=$!
 
 # The task reserves collision buffers for 16384 environments; scale them with the environment count.
 scale=$((NUM_ENVS > 2048 ? NUM_ENVS : 2048))
-command=(uv run --frozen isaaclab train
+command=("${uv_run[@]}" isaaclab train
     --task IsaacContrib-ObstacleAvoidance-Flat-MicroDuck --rl_library rsl_rl
     --num_envs "$NUM_ENVS" --max_iterations "$MAX_ITERS" --seed "$SEED"
-    --device cuda:0 --visualizer none --run_name "$RUN_NAME" presets=backlash
+    --device cuda:0 --visualizer none --run_name "$RUN_NAME"
+    --logger "$LOGGER" --log_project_name "$WANDB_PROJECT" presets=backlash
     "env.actions.joint_pos.policy_path=$WALKER"
     "env.episode_length_s=$EPISODE_S"
     "env.sim.physics.collision_cfg.max_triangle_pairs=$((320000000 * scale / 16384))"
