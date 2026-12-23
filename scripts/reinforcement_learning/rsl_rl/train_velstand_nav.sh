@@ -85,13 +85,20 @@ command=(uv run --frozen isaaclab train
 } | tee -a "$LOG"
 
 # Ctrl-C stops the training only; this script goes on to make the final backup.
-trap : INT
+stopped=
+trap 'stopped=1' INT
 set +e
 "${command[@]}" 2>&1 | tee -i -a "$LOG"
 status=${PIPESTATUS[0]}
 kill "$backup_loop" 2>/dev/null
 wait "$backup_loop" 2>/dev/null
-echo "TRAINING ENDED with exit code $status (0 = finished normally)" | tee -a "$LOG"
+if [ -n "$stopped" ]; then
+    echo "TRAINING STOPPED by Ctrl-C before it finished" | tee -a "$LOG"
+elif [ "$status" = 0 ]; then
+    echo "TRAINING FINISHED" | tee -a "$LOG"
+else
+    echo "TRAINING FAILED with exit code $status, see $LOG" | tee -a "$LOG"
+fi
 saved=$(backup) && echo "Saved to: ${saved:-nothing, no run folder was created}" | tee -a "$LOG" || echo "FINAL BACKUP FAILED: copy logs/rsl_rl/$EXPERIMENT by hand"
 rm -f "$LOG.start"
 trap - INT
