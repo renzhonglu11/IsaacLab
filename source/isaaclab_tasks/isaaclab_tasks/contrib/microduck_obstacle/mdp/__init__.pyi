@@ -21,6 +21,7 @@ __all__ = [
     "NavigationGoalArrival",
     "NavigationGoalProgress",
     "NavigationObstacleBypass",
+    "NavigationStallResponse",
     "navigation_action_rate",
     "navigation_clear_path_residual",
     "navigation_gated_progress",
@@ -51,4 +52,5 @@ from .rewards import (
     obstacle_approach_risk,
     obstacle_clearance_risk,
 )
+from .stalls import NavigationStallResponse
 from .terminations import field_boundary, obstacle_collision

@@ -51,6 +51,7 @@ def reset_obstacle_field(
     layout_weights: dict[str, float] | None = None,
     spacing_scale: float = 1.0,
     shuffle_groups: tuple[tuple[str, ...], ...] = (),
+    mirror_pairs: bool = False,
 ):
     """Reset static objects with separated footprints and a clear robot spawn.
 
@@ -72,12 +73,18 @@ def reset_obstacle_field(
     ``shuffle_groups`` permutes poses among compatible-size objects on each reset.
     Groups must be disjoint; collision footprints and grounding remain attached to each asset.
 
+    ``mirror_pairs`` is for first-episode evaluation on one robot-relative layout.
+    A full reset pairs adjacent rows after shuffling. Later partial resets sample
+    independently so a finished row never moves an obstacle for a live partner.
+
     ``layout_weights`` selects the mixed-layout distribution; omitted families have
     zero probability. None samples all families uniformly. Scattered courses put six
     props in two rows ahead, with lateral walls and a clear 2.6 m endpoint. Half
     align both middle props with the initial goal corridor; the rest stagger the rows.
     Half of passage resets use a wider corridor with one shuffled prop inside.
     """
+    if mirror_pairs and (env.num_envs % 2 or layout not in OBSTACLE_LAYOUT_NAMES or layout in ("ring", "slalom")):
+        raise ValueError("Mirror pairs require an even batch and one forward layout with a symmetric goal rule.")
     shuffled_names = [name for group in shuffle_groups for name in group]
     if (
         any(len(group) < 2 for group in shuffle_groups)
@@ -160,6 +167,12 @@ def reset_obstacle_field(
             # Apply the same slot permutation to x, y and yaw.
             pose_indices = slot_order.unsqueeze(-1).expand(-1, -1, 3)
             local_poses = local_poses.gather(1, pose_indices)
+
+    if mirror_pairs and len(reset_ids) == env.num_envs:
+        # Reflect lateral offset and yaw in reset-heading coordinates. Keep the
+        # same asset in each slot to preserve the critic's clearance ordering.
+        local_poses[1::2] = local_poses[::2] * local_poses.new_tensor([1.0, -1.0, -1.0])
+        env.microduck_front_obstacle_index[reset_ids[1::2]] = env.microduck_front_obstacle_index[reset_ids[::2]]
 
     for object_index, (name, center) in enumerate(OBSTACLE_CELLS.items()):
         asset = env.scene[name]

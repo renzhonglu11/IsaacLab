@@ -29,6 +29,7 @@ from isaaclab_tasks.contrib.microduck_obstacle.mdp.events import (
     reset_obstacle_field,
 )
 from isaaclab_tasks.contrib.microduck_obstacle.mdp.geometry import obstacle_clearances
+from isaaclab_tasks.utils import resolve_task_config
 from isaaclab_tasks.utils.parse_cfg import load_cfg_from_registry, parse_env_cfg
 
 TASK = "IsaacContrib-ObstacleAvoidance-Flat-MicroDuck"
@@ -53,6 +54,25 @@ def test_velstand_reward_presets_preserve_the_baseline_and_isolate_the_residual(
         assert rewards.goal_arrival.weight == v1.goal_arrival.weight
         assert rewards.approach.weight == v1.approach.weight
         assert rewards.failure.weight == v1.failure.weight
+
+
+def test_velstand_stall_experiments_isolate_recovery_and_augmentation_on_v2c():
+    """Each training preset must preserve the V2-C rewards and all unrelated PPO settings."""
+    baseline, base_agent = resolve_task_config(
+        TASK, "rsl_rl_cfg_entry_point", overrides=["presets=backlash,velstand_v2c"]
+    )
+    for variant in ("v3diag", "v3b", "v3a"):
+        env, agent = resolve_task_config(
+            TASK, "rsl_rl_cfg_entry_point", overrides=[f"presets=backlash,velstand_v2c_{variant}"]
+        )
+        rewards = env.rewards.to_dict()
+        response = rewards.pop("stall_response")
+        assert rewards == baseline.rewards.to_dict()
+        assert response["weight"] == 1.0
+        assert response["params"]["recovery_bonus"] == (1.0 if variant == "v3a" else 0.0)
+        expected = base_agent.algorithm.to_dict()
+        expected["symmetry_cfg"]["use_data_augmentation"] = variant == "v3b"
+        assert agent.algorithm.to_dict() == expected
 
 
 def test_navigation_scene_combines_public_props_and_primitives():
@@ -124,6 +144,7 @@ def test_navigation_action_stops_for_missing_stale_and_zero_requests_then_recove
     action.previous_velocity_commands = torch.zeros_like(action._raw_actions)
     previous = action.velocity_commands.clone()
     action.process_actions(torch.zeros(count, 3))
+    torch.testing.assert_close(action.sensor_stop, torch.tensor([False, True, True, False, False]))
     torch.testing.assert_close(action.previous_velocity_commands, previous, atol=0.0, rtol=0.0)
     torch.testing.assert_close(action.velocity_commands[[0, 4]], torch.tensor([[0.2, 0.0, 0.04]] * 2))
     torch.testing.assert_close(action.velocity_commands[1:4], torch.zeros(3, 3), atol=0.0, rtol=0.0)
@@ -133,6 +154,7 @@ def test_navigation_action_stops_for_missing_stale_and_zero_requests_then_recove
     sensor.sample_age.zero_()
     requested[3, 0] = 0.2
     action.process_actions(torch.zeros(count, 3))
+    assert not action.sensor_stop.any()
     torch.testing.assert_close(action.velocity_commands[1:4], torch.tensor([[0.02, 0.0, 0.0]] * 3))
     torch.testing.assert_close(action.previous_velocity_commands[1:4], torch.zeros(3, 3), atol=0.0, rtol=0.0)
 
@@ -968,6 +990,21 @@ def test_randomized_layout_spawn_clearance_and_partial_reset():
         ),
     )
     assert benchmark.events.obstacle_field.params["layout_weights"] is None
+
+    # Full evaluation resets reflect the same shuffled prop and its front-slot identity.
+    paired = dict(cfg.events.obstacle_field.params)
+    paired.update(layout="corner", layout_weights=None, mirror_pairs=True)
+    reset_obstacle_field(env, None, **paired)
+    front = env.microduck_front_obstacle_index
+    torch.testing.assert_close(front[1::2], front[::2])
+    for name in OBSTACLE_CELLS:
+        position = scene[name].data.root_pos_w.torch
+        torch.testing.assert_close(position[1::2, :2], position[::2, :2] * torch.tensor([1.0, -1.0]))
+        rotation = scene[name].data.root_quat_w.torch
+        torch.testing.assert_close(rotation[1::2, 2], -rotation[::2, 2])
+    before = scene["obstacle"].data.root_pos_w.torch[1].clone()
+    reset_obstacle_field(env, torch.tensor([0]), **paired)
+    torch.testing.assert_close(scene["obstacle"].data.root_pos_w.torch[1], before)
 
 
 @pytest.mark.integration

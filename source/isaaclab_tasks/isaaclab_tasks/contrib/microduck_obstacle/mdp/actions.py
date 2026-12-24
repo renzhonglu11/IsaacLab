@@ -38,6 +38,7 @@ class MicroDuckWalkingAction(PreTrainedPolicyAction):
         self._velocity_limits = torch.tensor(cfg.velocity_limits, device=self.device)
         self._command_step = torch.tensor(cfg.acceleration_limits, device=self.device) * env.step_dt
         self.previous_velocity_commands = torch.zeros_like(self._raw_actions)
+        self.sensor_stop = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
 
     @property
     def encoder_bias(self):
@@ -72,6 +73,8 @@ class MicroDuckWalkingAction(PreTrainedPolicyAction):
         sensor = self._env.scene["head_tof"]
         stop_requested = requested.abs().sum(dim=-1) == 0
         sensor_unavailable = (sensor.delivered_sample_time < 0.0) | (sensor.sample_age > self.cfg.maximum_sensor_age)
+        # Record the decision at action time. Physics may deliver a fresh frame before rewards run.
+        self.sensor_stop = sensor_unavailable
         commands = torch.where((stop_requested | sensor_unavailable).unsqueeze(-1), 0.0, commands)
         super().process_actions(commands)
 
@@ -83,6 +86,7 @@ class MicroDuckWalkingAction(PreTrainedPolicyAction):
         rows = slice(None) if env_ids is None else env_ids
         self._raw_actions[rows] = 0.0
         self.previous_velocity_commands[rows] = 0.0
+        self.sensor_stop[rows] = False
         self.low_level_actions[rows] = 0.0
         self._low_level_action_term.reset(env_ids)
         self._low_level_obs_manager.reset(env_ids)

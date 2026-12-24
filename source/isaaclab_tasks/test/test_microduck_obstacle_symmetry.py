@@ -17,6 +17,7 @@ from tensordict import TensorDict
 
 from isaaclab_tasks.contrib.microduck_obstacle.agents.navigation_distribution import MicroDuckBrakingBetaDistribution
 from isaaclab_tasks.contrib.microduck_obstacle.mdp.symmetry import compute_symmetric_states
+from isaaclab_tasks.utils import resolve_task_config
 
 from isaaclab_assets.robots.microduck import MICRODUCK_JOINT_NAMES
 
@@ -91,6 +92,36 @@ def test_navigation_reflection_preserves_physical_feature_and_history_contract(h
     torch.testing.assert_close(obs_only["tof"], augmented["tof"])
     torch.testing.assert_close(actions_only, augmented_actions)
     assert compute_symmetric_states(None) == (None, None)
+
+
+@pytest.mark.parametrize("variant", ["v3diag", "v3b"])
+def test_velstand_batch_augmentation_keeps_mirrored_actions_and_returns_aligned(variant):
+    """Run the native PPO batch transform selected by the real navigation preset."""
+    _, agent = resolve_task_config(
+        "IsaacContrib-ObstacleAvoidance-Flat-MicroDuck",
+        "rsl_rl_cfg_entry_point",
+        overrides=[f"presets=backlash,velstand_v2c_{variant}"],
+    )
+    symmetry = Symmetry(env=None, **agent.algorithm.symmetry_cfg.to_dict())
+    tof = torch.arange(258.0).reshape(2, 129)
+    actions = torch.tensor([[0.3, -0.5, 0.1], [0.7, 0.6, -0.4]])
+    returns = torch.tensor([[2.0], [-4.0]])
+    batch = RolloutStorage.Batch(
+        observations=TensorDict({"tof": tof}, batch_size=[2]),
+        actions=actions,
+        values=returns.clone(),
+        advantages=returns.clone(),
+        returns=returns.clone(),
+        old_actions_log_prob=returns.clone(),
+    )
+    symmetry.augment_batch(batch, 2)
+    if variant == "v3diag":
+        torch.testing.assert_close(batch.actions, actions)
+        torch.testing.assert_close(batch.returns, returns)
+    else:
+        torch.testing.assert_close(batch.actions[2:], torch.tensor([[0.3, 0.5, -0.1], [0.7, -0.6, 0.4]]))
+        torch.testing.assert_close(batch.observations["tof"][2:, :8], tof[:, :8].flip(-1))
+        torch.testing.assert_close(batch.returns.flatten(), torch.tensor([2.0, -4.0, 2.0, -4.0]))
 
 
 @pytest.mark.parametrize("forward_braking_only", [False, True])

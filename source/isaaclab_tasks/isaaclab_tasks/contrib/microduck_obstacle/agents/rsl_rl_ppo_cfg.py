@@ -50,7 +50,7 @@ class MicroDuckObstacleAvoidancePPORunnerCfg(MicroDuckPPORunnerCfg):
         desired_kl=None,
         gamma=0.998,
         symmetry_cfg=RslRlSymmetryCfg(
-            use_data_augmentation=False,
+            use_data_augmentation=preset(default=False, velstand_v2c_v3b=True),
             use_mirror_loss=True,
             mirror_loss_coeff=0.1,
             data_augmentation_func="isaaclab_tasks.contrib.microduck_obstacle.mdp.symmetry:compute_symmetric_states",

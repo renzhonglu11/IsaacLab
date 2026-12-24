@@ -378,6 +378,28 @@ class MicroDuckResidualOnlyRewardsCfg(MicroDuckNavigationRewardsCfg):
 
 
 @configclass
+class MicroDuckStallRewardsCfg(MicroDuckResidualOnlyRewardsCfg):
+    """Keep the V2-C rewards and run stall diagnostics even when the response is zero."""
+
+    stall_response = RewTerm(
+        func=mdp.NavigationStallResponse,
+        weight=1.0,
+        params={
+            "stall_seconds": 3.0,
+            "progress_m": 0.05,
+            "recovery_m": 0.10,
+            "recovery_bonus": 0.0,
+        },
+    )
+
+
+def _recovery_rewards() -> MicroDuckStallRewardsCfg:
+    cfg = MicroDuckStallRewardsCfg()
+    cfg.stall_response.params["recovery_bonus"] = 1.0
+    return cfg
+
+
+@configclass
 class MicroDuckNavigationTerminationsCfg(TerminationsCfg):
     obstacle_collision = DoneTerm(func=mdp.obstacle_collision)
     field_boundary = DoneTerm(func=mdp.field_boundary, time_out=True)
@@ -410,6 +432,9 @@ class MicroDuckObstacleAvoidanceEnvCfg(MicroDuckVelocityFlatEnvCfg):
         velstand_v2a=MicroDuckGoalProgressRewardsCfg(),
         velstand_v2b=MicroDuckClearPathRewardsCfg(),
         velstand_v2c=MicroDuckResidualOnlyRewardsCfg(),
+        velstand_v2c_v3diag=MicroDuckStallRewardsCfg(),
+        velstand_v2c_v3b=MicroDuckStallRewardsCfg(),
+        velstand_v2c_v3a=_recovery_rewards(),
     )
     terminations: MicroDuckNavigationTerminationsCfg = MicroDuckNavigationTerminationsCfg()
     curriculum: MicroDuckNavigationCurriculumCfg = MicroDuckNavigationCurriculumCfg()

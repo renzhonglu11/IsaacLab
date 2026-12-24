@@ -26,6 +26,7 @@ from isaaclab_tasks.contrib.microduck_obstacle.mdp.rewards import (
     navigation_yaw_tracking,
     obstacle_approach_risk,
 )
+from isaaclab_tasks.contrib.microduck_obstacle.mdp.stalls import NavigationStallResponse
 
 
 def _make_env(commands, centers, positions=None, headings=None):
@@ -155,6 +156,73 @@ def test_clear_path_residual_uses_ppo_actions_and_releases_obstructed_routes():
     env.scene["obstacle"].data.root_pos_w.torch[8] = torch.tensor([1.5, 0.6, 0.0])
     cost = navigation_clear_path_residual(env, clear_distance=0.25)
     torch.testing.assert_close(cost, torch.tensor([0.5625, 0.5625, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]))
+
+
+def _stall_env(count, dt=0.5):
+    env = _destination_env(count, dt)
+    command = env.command_manager.get_term("base_velocity")
+    command.command = env.command_manager.get_command("base_velocity")
+    command.metrics = {}
+    command.cfg = SimpleNamespace(destination_tolerance=0.2)
+    walker = env.action_manager.get_term("joint_pos")
+    walker.sensor_stop = torch.zeros(count, dtype=torch.bool)
+    env.action_manager.get_term = lambda name: walker
+    env.scene["robot"].data.root_link_lin_vel_w.torch.zero_()
+    term = NavigationStallResponse(RewardTermCfg(func=NavigationStallResponse, weight=1.0), env)
+    return env, command, walker, term
+
+
+def test_stall_diagnostics_distinguish_stopped_and_moving_without_changing_reward():
+    """Stops near props, suppressed commands, walker stalls, crawling and detours have distinct clocks."""
+    env, cmd, walker, term = _stall_env(9)
+    env.scene["cylinder"].data.root_pos_w.torch[0] = torch.tensor([0.3, 0.0, 0.0])
+    walker.velocity_commands[2, 0] = 0.25
+    env.scene["robot"].data.root_link_lin_vel_w.torch[3:5, 1] = torch.tensor([0.1, 0.22])
+    walker.sensor_stop[5] = True
+    cmd.destination_reached[6] = True
+    cmd.command[7] = torch.tensor([0.0, 0.0, 0.5])
+    cmd.is_destination_env[8] = False
+    for _ in range(5):
+        assert not term(env).any()
+    assert not cmd.metrics["stall_episode"].any()
+    for _ in range(2):
+        assert not term(env).any()
+    for index, name in enumerate(("near_stop", "command_stop", "walker_stop", "low_speed", "moving")):
+        expected = torch.zeros(9)
+        expected[index] = 1.0
+        torch.testing.assert_close(cmd.metrics[f"stall_{name}_s"], expected)
+    assert cmd.metrics["stall_count"].sum() == 5
+
+
+@pytest.mark.parametrize("dt", [0.02, 0.1])
+def test_recovery_requires_new_safe_progress_and_cannot_be_farmed(dt):
+    """Reject oscillation, partial-reset carryover and terminal credit even after a safe recovery."""
+    env, cmd, walker, term = _stall_env(6, dt)
+    x = env.scene["robot"].data.root_link_pos_w.torch[:, 0]
+    for _ in range(round(3 / dt)):
+        term(env, recovery_bonus=1.0)
+    assert (cmd.metrics["stall_count"] == 1).all()
+    term.reset(torch.tensor([1]))
+    x[:] = -0.3
+    walker.sensor_stop[2] = True
+    assert not term(env, recovery_bonus=1.0).any()
+    walker.sensor_stop[2] = False
+    x[:] = 0.02
+    assert not term(env, recovery_bonus=1.0).any()
+    x[:] = 0.12
+    env.termination_manager.terminated[3] = True
+    env.termination_manager.get_term("field_boundary")[4] = True
+    env.scene["cylinder"].data.root_pos_w.torch[5] = torch.tensor([0.38, 0.0, 0.0])
+    first = term(env, recovery_bonus=1.0) * dt
+    torch.testing.assert_close(first, torch.tensor([1.0, 0.0, 0.0, 0.0, 0.0, 0.0]))
+    assert cmd.metrics["stall_recovery_total_s"][0].item() == pytest.approx(3 * dt)
+    for _ in range(round(3 / dt)):
+        term(env, recovery_bonus=1.0)
+    x[0] += 0.12
+    assert term(env, recovery_bonus=1.0)[0] == 0.0
+    env.termination_manager.terminated[0] = True
+    assert (term(env, recovery_bonus=1.0) * dt)[0] == -1.0
+    assert term(env, recovery_bonus=1.0)[0] == 0.0
 
 
 def test_progress_gate_suppresses_only_positive_blocked_progress():
