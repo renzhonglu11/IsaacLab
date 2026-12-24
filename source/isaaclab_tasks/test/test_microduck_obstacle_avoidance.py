@@ -56,12 +56,13 @@ def test_velstand_reward_presets_preserve_the_baseline_and_isolate_the_residual(
         assert rewards.failure.weight == v1.failure.weight
 
 
-def test_velstand_stall_experiments_isolate_recovery_and_augmentation_on_v2c():
+def test_velstand_stall_experiments_isolate_recovery_augmentation_and_gamma_on_v2c():
     """Each training preset must preserve the V2-C rewards and all unrelated PPO settings."""
     baseline, base_agent = resolve_task_config(
         TASK, "rsl_rl_cfg_entry_point", overrides=["presets=backlash,velstand_v2c"]
     )
-    for variant in ("v3diag", "v3b", "v3a"):
+    assert base_agent.algorithm.gamma == 0.998
+    for variant in ("v3diag", "v3b", "v3a", "gamma"):
         env, agent = resolve_task_config(
             TASK, "rsl_rl_cfg_entry_point", overrides=[f"presets=backlash,velstand_v2c_{variant}"]
         )
@@ -72,6 +73,8 @@ def test_velstand_stall_experiments_isolate_recovery_and_augmentation_on_v2c():
         assert response["params"]["recovery_bonus"] == (1.0 if variant == "v3a" else 0.0)
         expected = base_agent.algorithm.to_dict()
         expected["symmetry_cfg"]["use_data_augmentation"] = variant == "v3b"
+        if variant == "gamma":
+            expected["gamma"] = 0.999
         assert agent.algorithm.to_dict() == expected
 
 

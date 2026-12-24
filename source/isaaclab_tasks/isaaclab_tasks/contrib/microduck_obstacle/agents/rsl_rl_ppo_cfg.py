@@ -48,7 +48,7 @@ class MicroDuckObstacleAvoidancePPORunnerCfg(MicroDuckPPORunnerCfg):
         learning_rate=3e-4,
         schedule="fixed",
         desired_kl=None,
-        gamma=0.998,
+        gamma=preset(default=0.998, velstand_v2c_gamma=0.999),
         symmetry_cfg=RslRlSymmetryCfg(
             use_data_augmentation=preset(default=False, velstand_v2c_v3b=True),
             use_mirror_loss=True,

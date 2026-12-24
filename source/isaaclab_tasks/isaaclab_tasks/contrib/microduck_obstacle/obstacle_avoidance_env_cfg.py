@@ -433,6 +433,7 @@ class MicroDuckObstacleAvoidanceEnvCfg(MicroDuckVelocityFlatEnvCfg):
         velstand_v2b=MicroDuckClearPathRewardsCfg(),
         velstand_v2c=MicroDuckResidualOnlyRewardsCfg(),
         velstand_v2c_v3diag=MicroDuckStallRewardsCfg(),
+        velstand_v2c_gamma=MicroDuckStallRewardsCfg(),
         velstand_v2c_v3b=MicroDuckStallRewardsCfg(),
         velstand_v2c_v3a=_recovery_rewards(),
     )

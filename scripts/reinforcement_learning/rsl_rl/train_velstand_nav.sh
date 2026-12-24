@@ -10,15 +10,17 @@
 #   bash scripts/reinforcement_learning/rsl_rl/train_velstand_nav.sh
 #
 # REWARD_VERSION=v1 preserves the original launcher defaults. To reproduce the 40 s baseline
-# use NUM_ENVS=8192 EPISODE_S=40. All V2 variants default to 8192 envs, 40 s and 1200 iterations.
+# use NUM_ENVS=8192 EPISODE_S=40. V2 variants default to 8192 envs and 40 s episodes.
 # V2-A adds signed goal progress. V2-B also penalizes residuals on clear paths.
 # V2-C keeps V1 progress and adds only the V2-B clear-path penalty.
 # V2-C + V3 adds stall metrics (v2c_v3diag), then separately enables mirrored batches
-# (v2c_v3b) or a safe recovery bonus (v2c_v3a). All use the V2 training defaults.
+# (v2c_v3b) or a safe recovery bonus (v2c_v3a). These use the V2 budget of 1200 iterations.
+# V2-C-D (v2c_gamma) keeps the diagnostics and changes only PPO gamma to 0.999 for a 1000-iteration run.
 #   REWARD_VERSION=v2a LOGGER=tensorboard NUM_ENVS=64 MAX_ITERS=5 bash scripts/reinforcement_learning/rsl_rl/train_velstand_nav.sh
 #   REWARD_VERSION=v2b bash scripts/reinforcement_learning/rsl_rl/train_velstand_nav.sh
 #   REWARD_VERSION=v2c bash scripts/reinforcement_learning/rsl_rl/train_velstand_nav.sh
 #   REWARD_VERSION=v2c_v3b bash scripts/reinforcement_learning/rsl_rl/train_velstand_nav.sh
+#   REWARD_VERSION=v2c_gamma bash scripts/reinforcement_learning/rsl_rl/train_velstand_nav.sh
 # Velstand often fails to start walking at the tutorial's 0.15 m/s.
 # Settings, as variables in front of the command:
 #   NUM_ENVS=4096   MAX_ITERS=3000   the tutorial's smaller configuration
@@ -42,12 +44,16 @@ case "$REWARD_VERSION" in
         export NUM_ENVS=${NUM_ENVS:-4096} MAX_ITERS=${MAX_ITERS:-3000} EPISODE_S=${EPISODE_S:-20}
         export SESSION=${SESSION:-nav} RUN_NAME=${RUN_NAME:-velstand_ep$EPISODE_S}
         ;;
-    v2a|v2b|v2c|v2c_v3diag|v2c_v3b|v2c_v3a)
+    v2a|v2b|v2c|v2c_v3diag|v2c_v3b|v2c_v3a|v2c_gamma)
         presets+=",velstand_$REWARD_VERSION"
-        export NUM_ENVS=${NUM_ENVS:-8192} MAX_ITERS=${MAX_ITERS:-1200} EPISODE_S=${EPISODE_S:-40}
+        default_iters=1200
+        if [ "$REWARD_VERSION" = v2c_gamma ]; then
+            default_iters=1000
+        fi
+        export NUM_ENVS=${NUM_ENVS:-8192} MAX_ITERS=${MAX_ITERS:-$default_iters} EPISODE_S=${EPISODE_S:-40}
         export SESSION=${SESSION:-nav_$REWARD_VERSION} RUN_NAME=${RUN_NAME:-velstand_ep${EPISODE_S}_$REWARD_VERSION}
         ;;
-    *) echo "REWARD_VERSION must be v1, v2a, v2b, v2c, v2c_v3diag, v2c_v3b or v2c_v3a" >&2; exit 2 ;;
+    *) echo "REWARD_VERSION must be v1, v2a, v2b, v2c, v2c_v3diag, v2c_v3b, v2c_v3a or v2c_gamma" >&2; exit 2 ;;
 esac
 export MIN_SPEED=${MIN_SPEED:-0.2} SEED=${SEED:-42}
 export WALKER=${WALKER:-/root/policies/velstand/policy.pt} BACKUP_DIR=${BACKUP_DIR:-/workspace} BACKUP_EVERY=${BACKUP_EVERY:-300}
