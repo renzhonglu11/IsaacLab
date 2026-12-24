@@ -146,6 +146,35 @@ class joint_deviation_exp(ManagerTermBase):
         return reward * standing.squeeze(1) if standing_only else reward
 
 
+def hip_yaw_alignment_l2(
+    env: ManagerBasedRLEnv,
+    command_name: str,
+    yaw_relax: float = 0.5,
+    splay_weight: float = 0.5,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    backlash_cfg: SceneEntityCfg | None = None,
+) -> torch.Tensor:
+    """Penalize hip-yaw deviation and symmetric toe-out/toe-in splay [rad^2].
+
+    Individual hip-yaw deviation relaxes smoothly as commanded yaw rate grows so sharp turns
+    stay agile, while antisymmetric left/right splay ``0.5 * (right - left)`` remains penalized
+    at all yaw rates to suppress persistent toe-out walking. Mirror-invariant under left/right
+    leg reflection.
+    """
+    if not math.isfinite(yaw_relax) or yaw_relax <= 0.0:
+        raise ValueError("yaw_relax must be finite and positive.")
+    if not math.isfinite(splay_weight) or splay_weight < 0.0:
+        raise ValueError("splay_weight must be finite and nonnegative.")
+    hip_yaw = joint_pos_rel_biased(env, asset_cfg=asset_cfg, biased=False, backlash_cfg=backlash_cfg)
+    if hip_yaw.shape[1] != 2:
+        raise ValueError(f"hip_yaw_alignment_l2 requires exactly 2 hip_yaw joints, got {hip_yaw.shape[1]}.")
+    wz = env.command_manager.get_command(command_name)[:, 2]
+    yaw_scale = 1.0 / (1.0 + (wz / yaw_relax).square())
+    individual = 0.5 * hip_yaw.square().sum(dim=1)
+    splay = 0.5 * (hip_yaw[:, 1] - hip_yaw[:, 0])
+    return zero_non_finite(yaw_scale * individual + splay_weight * splay.square())
+
+
 """
 Head-pose rewards.
 """

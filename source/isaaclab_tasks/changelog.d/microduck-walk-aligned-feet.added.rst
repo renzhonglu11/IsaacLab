@@ -1,0 +1,1 @@
+* Added an opt-in ``aligned_feet`` preset and mirror-invariant ``hip_yaw_alignment_l2`` reward term for MicroDuck walking tasks to suppress toe-out splay while relaxing individual hip-yaw penalties during yaw turns.

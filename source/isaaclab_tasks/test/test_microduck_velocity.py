@@ -23,6 +23,7 @@ from isaaclab.test.utils import DeviceScope, test_devices
 
 import isaaclab_tasks  # noqa: F401
 from isaaclab_tasks.contrib.microduck.mdp.observations import foot_height_safe
+from isaaclab_tasks.contrib.microduck.mdp.rewards import hip_yaw_alignment_l2
 from isaaclab_tasks.utils.parse_cfg import parse_env_cfg
 
 from isaaclab_assets.robots.microduck import MICRODUCK_JOINT_NAMES
@@ -89,6 +90,94 @@ def test_microduck_deploy_interface_and_friction_reset(device):
     finally:
         env.close()
         SimulationContext.clear_instance()
+
+
+def test_microduck_aligned_feet_preset_is_opt_in_and_composable_with_backlash():
+    """``aligned_feet`` enables hip-yaw alignment without altering default or backlash baselines."""
+    default_cfg = parse_env_cfg(TASK, device="cpu", num_envs=4)
+    backlash_cfg = parse_env_cfg(TASK, device="cpu", num_envs=4, overrides=("presets=backlash",))
+    aligned_cfg = parse_env_cfg(TASK, device="cpu", num_envs=4, overrides=("presets=aligned_feet",))
+    combined_cfg = parse_env_cfg(TASK, device="cpu", num_envs=4, overrides=("presets=backlash,aligned_feet",))
+
+    assert default_cfg.rewards.hip_yaw_alignment.weight == 0.0
+    assert "backlash_cfg" not in default_cfg.rewards.hip_yaw_alignment.params
+    assert backlash_cfg.rewards.hip_yaw_alignment.weight == 0.0
+    assert backlash_cfg.rewards.hip_yaw_alignment.params["backlash_cfg"].joint_names == [
+        "passive_left_hip_yaw_backlash",
+        "passive_right_hip_yaw_backlash",
+    ]
+    assert aligned_cfg.rewards.hip_yaw_alignment.weight == pytest.approx(-3.0)
+    assert "backlash_cfg" not in aligned_cfg.rewards.hip_yaw_alignment.params
+    assert combined_cfg.rewards.hip_yaw_alignment.weight == pytest.approx(-3.0)
+    assert combined_cfg.rewards.hip_yaw_alignment.params["backlash_cfg"].joint_names == [
+        "passive_left_hip_yaw_backlash",
+        "passive_right_hip_yaw_backlash",
+    ]
+    assert combined_cfg.rewards.hip_yaw_alignment.params["asset_cfg"].joint_names == [
+        "left_hip_yaw",
+        "right_hip_yaw",
+    ]
+
+
+def test_hip_yaw_alignment_l2_penalizes_toe_out_relaxes_in_turns_and_is_mirror_invariant():
+    """Penalize symmetric toe-out strongly, relax parallel yaw during turns, and preserve L/R mirror symmetry."""
+    # Joint table: [left_hip_yaw, right_hip_yaw, passive_left_play, passive_right_play]
+    joint_pos = torch.tensor(
+        [
+            [0.0, 0.0, 0.0, 0.0],  # straight
+            [-0.4, 0.4, 0.0, 0.0],  # symmetric toe-out while walking straight
+            [0.2, 0.2, 0.0, 0.0],  # parallel yaw pivot during left turn
+            [-0.2, -0.2, 0.0, 0.0],  # mirrored parallel yaw pivot during right turn
+            [-0.1, 0.3, 0.02, -0.02],  # asymmetric pose with backlash play
+            [-0.3, 0.1, 0.02, -0.02],  # mirrored asymmetric pose with mirrored play
+        ],
+        dtype=torch.float32,
+    )
+    commands = torch.tensor(
+        [
+            [0.25, 0.0, 0.0],
+            [0.25, 0.0, 0.0],
+            [0.20, 0.0, 1.0],
+            [0.20, 0.0, -1.0],
+            [0.20, 0.0, 0.5],
+            [0.20, 0.0, -0.5],
+        ],
+        dtype=torch.float32,
+    )
+    robot = SimpleNamespace(
+        data=SimpleNamespace(
+            joint_pos=SimpleNamespace(torch=joint_pos),
+            default_joint_pos=SimpleNamespace(torch=torch.zeros_like(joint_pos)),
+        )
+    )
+    env = SimpleNamespace(
+        scene={"robot": robot},
+        command_manager=SimpleNamespace(get_command=lambda _name: commands),
+    )
+    hip_cfg = SceneEntityCfg("robot", joint_ids=[0, 1])
+    play_cfg = SceneEntityCfg("robot", joint_ids=[2, 3])
+
+    costs = hip_yaw_alignment_l2(env, "base_velocity", yaw_relax=0.5, splay_weight=0.5, asset_cfg=hip_cfg)
+    assert costs[0].item() == pytest.approx(0.0)
+    # Toe-out at wz=0 pays full individual (0.16) + 0.5 * splay^2 (0.08) = 0.24.
+    assert costs[1].item() == pytest.approx(0.24)
+    # Parallel yaw pivot during wz=+/-1.0 has splay=0 and yaw_scale=1/(1+4)=0.2 -> 0.2 * 0.04 = 0.008.
+    assert costs[2].item() == pytest.approx(0.008)
+    assert costs[3].item() == pytest.approx(costs[2].item())
+
+    costs_bl = hip_yaw_alignment_l2(
+        env, "base_velocity", yaw_relax=0.5, splay_weight=0.5, asset_cfg=hip_cfg, backlash_cfg=play_cfg
+    )
+    # Mirror-reflected pair (rows 4 and 5) produces identical cost with backlash included.
+    assert costs_bl[4].item() == pytest.approx(costs_bl[5].item())
+    assert costs_bl[4].item() != pytest.approx(costs[4].item())
+
+    with pytest.raises(ValueError, match="yaw_relax"):
+        hip_yaw_alignment_l2(env, "base_velocity", yaw_relax=0.0, asset_cfg=hip_cfg)
+    with pytest.raises(ValueError, match="splay_weight"):
+        hip_yaw_alignment_l2(env, "base_velocity", splay_weight=-0.1, asset_cfg=hip_cfg)
+    with pytest.raises(ValueError, match="exactly 2"):
+        hip_yaw_alignment_l2(env, "base_velocity", asset_cfg=SceneEntityCfg("robot", joint_ids=[0]))
 
 
 def test_microduck_foot_height_on_steps():

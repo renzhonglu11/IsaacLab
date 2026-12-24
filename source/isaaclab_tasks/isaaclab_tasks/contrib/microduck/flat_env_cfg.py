@@ -54,6 +54,12 @@ _PLAY_JOINT_CFG = SceneEntityCfg(
 _HEAD_PLAY_JOINT_CFG = SceneEntityCfg(
     "robot", joint_names=[f"passive_{name}_backlash" for name in MICRODUCK_HEAD_JOINT_NAMES], preserve_order=True
 )
+_HIP_YAW_JOINT_CFG = SceneEntityCfg("robot", joint_names=["left_hip_yaw", "right_hip_yaw"], preserve_order=True)
+_HIP_YAW_PLAY_JOINT_CFG = SceneEntityCfg(
+    "robot",
+    joint_names=["passive_left_hip_yaw_backlash", "passive_right_hip_yaw_backlash"],
+    preserve_order=True,
+)
 MICRODUCK_SOLE_TO_ANKLE_OFFSET = 0.0225
 """Standing ankle-frame height above the sole [m]."""
 MICRODUCK_FOOT_TARGET_HEIGHT = 0.02 + MICRODUCK_SOLE_TO_ANKLE_OFFSET
@@ -322,6 +328,19 @@ class RewardsCfg:
             "asset_cfg": SceneEntityCfg("robot", joint_names=MICRODUCK_LEG_JOINT_NAMES, preserve_order=True),
             "standing_only": True,
         },
+    )
+    hip_yaw_alignment = _backlash_preset(
+        RewTerm(
+            func=mdp.hip_yaw_alignment_l2,
+            weight=preset(default=0.0, aligned_feet=-3.0),
+            params={
+                "command_name": "base_velocity",
+                "yaw_relax": 0.5,
+                "splay_weight": 0.5,
+                "asset_cfg": _HIP_YAW_JOINT_CFG,
+            },
+        ),
+        backlash_cfg=_HIP_YAW_PLAY_JOINT_CFG,
     )
     body_ang_vel = RewTerm(func=mdp.body_ang_vel_xy_l2, weight=-0.05, params={"asset_cfg": _TRUNK_BODY_CFG})
     angular_momentum = RewTerm(func=mdp.angular_momentum_l2, weight=-0.02)
