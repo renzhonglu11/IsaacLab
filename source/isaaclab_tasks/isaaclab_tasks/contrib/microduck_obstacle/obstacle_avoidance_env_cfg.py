@@ -358,11 +358,23 @@ class MicroDuckGoalProgressRewardsCfg(MicroDuckNavigationRewardsCfg):
     goal_progress = RewTerm(func=mdp.NavigationGoalProgress, weight=4.0, params={"reference_speed": 0.25})
 
 
+def _clear_path_residual() -> RewTerm:
+    """Keep the intervention identical across both progress baselines."""
+    return RewTerm(func=mdp.navigation_clear_path_residual, weight=-0.5, params={"clear_distance": 0.25})
+
+
 @configclass
 class MicroDuckClearPathRewardsCfg(MicroDuckGoalProgressRewardsCfg):
     """Velstand V2-B also discourages unnecessary residuals in open space."""
 
-    clear_path_residual = RewTerm(func=mdp.navigation_clear_path_residual, weight=-0.5, params={"clear_distance": 0.25})
+    clear_path_residual = _clear_path_residual()
+
+
+@configclass
+class MicroDuckResidualOnlyRewardsCfg(MicroDuckNavigationRewardsCfg):
+    """Velstand V2-C adds only the clear-path cost to the original V1 rewards."""
+
+    clear_path_residual = _clear_path_residual()
 
 
 @configclass
@@ -397,6 +409,7 @@ class MicroDuckObstacleAvoidanceEnvCfg(MicroDuckVelocityFlatEnvCfg):
         default=MicroDuckNavigationRewardsCfg(),
         velstand_v2a=MicroDuckGoalProgressRewardsCfg(),
         velstand_v2b=MicroDuckClearPathRewardsCfg(),
+        velstand_v2c=MicroDuckResidualOnlyRewardsCfg(),
     )
     terminations: MicroDuckNavigationTerminationsCfg = MicroDuckNavigationTerminationsCfg()
     curriculum: MicroDuckNavigationCurriculumCfg = MicroDuckNavigationCurriculumCfg()
