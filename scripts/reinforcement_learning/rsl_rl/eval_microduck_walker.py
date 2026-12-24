@@ -94,12 +94,8 @@ def _run_track(args):
         jnames = robot.joint_names
         l_hy_id = jnames.index("left_hip_yaw")
         r_hy_id = jnames.index("right_hip_yaw")
-        l_bl_id = (
-            jnames.index("passive_left_hip_yaw_backlash") if "passive_left_hip_yaw_backlash" in jnames else None
-        )
-        r_bl_id = (
-            jnames.index("passive_right_hip_yaw_backlash") if "passive_right_hip_yaw_backlash" in jnames else None
-        )
+        l_bl_id = jnames.index("passive_left_hip_yaw_backlash") if "passive_left_hip_yaw_backlash" in jnames else None
+        r_bl_id = jnames.index("passive_right_hip_yaw_backlash") if "passive_right_hip_yaw_backlash" in jnames else None
 
         des_vel = torch.tensor(TRACK_CMDS, device=device, dtype=torch.float32).repeat_interleave(args.reps, dim=0)
         zeros = torch.zeros(n, 3, device=device)
