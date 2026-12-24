@@ -351,6 +351,21 @@ class MicroDuckNavigationRewardsCfg:
 
 
 @configclass
+class MicroDuckGoalProgressRewardsCfg(MicroDuckNavigationRewardsCfg):
+    """Velstand V2-A splits the original progress weight between body and goal progress."""
+
+    progress = RewTerm(func=mdp.navigation_gated_progress, weight=1.0)
+    goal_progress = RewTerm(func=mdp.NavigationGoalProgress, weight=4.0, params={"reference_speed": 0.25})
+
+
+@configclass
+class MicroDuckClearPathRewardsCfg(MicroDuckGoalProgressRewardsCfg):
+    """Velstand V2-B also discourages unnecessary residuals in open space."""
+
+    clear_path_residual = RewTerm(func=mdp.navigation_clear_path_residual, weight=-0.5, params={"clear_distance": 0.25})
+
+
+@configclass
 class MicroDuckNavigationTerminationsCfg(TerminationsCfg):
     obstacle_collision = DoneTerm(func=mdp.obstacle_collision)
     field_boundary = DoneTerm(func=mdp.field_boundary, time_out=True)
@@ -378,7 +393,11 @@ class MicroDuckObstacleAvoidanceEnvCfg(MicroDuckVelocityFlatEnvCfg):
     observations: MicroDuckObstacleObservationsCfg = MicroDuckObstacleObservationsCfg()
     actions: MicroDuckObstacleActionsCfg = MicroDuckObstacleActionsCfg()
     commands: MicroDuckNavigationCommandsCfg = MicroDuckNavigationCommandsCfg()
-    rewards: MicroDuckNavigationRewardsCfg = MicroDuckNavigationRewardsCfg()
+    rewards = preset(
+        default=MicroDuckNavigationRewardsCfg(),
+        velstand_v2a=MicroDuckGoalProgressRewardsCfg(),
+        velstand_v2b=MicroDuckClearPathRewardsCfg(),
+    )
     terminations: MicroDuckNavigationTerminationsCfg = MicroDuckNavigationTerminationsCfg()
     curriculum: MicroDuckNavigationCurriculumCfg = MicroDuckNavigationCurriculumCfg()
     recorders = None

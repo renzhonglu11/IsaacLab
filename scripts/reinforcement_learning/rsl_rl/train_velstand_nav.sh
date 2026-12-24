@@ -9,8 +9,12 @@
 #
 #   bash scripts/reinforcement_learning/rsl_rl/train_velstand_nav.sh
 #
-# The task code is NVIDIA's tutorial unchanged. Besides the walking policy, the slowest requested
-# speed differs: velstand often fails to start walking at the tutorial's 0.15 m/s.
+# REWARD_VERSION=v1 preserves the original launcher defaults. To reproduce the 40 s baseline
+# use NUM_ENVS=8192 EPISODE_S=40. Both V2 variants default to 8192 envs, 40 s and 1200 iterations.
+# V2-A adds signed goal progress. V2-B also penalizes residuals on clear paths.
+#   REWARD_VERSION=v2a LOGGER=tensorboard NUM_ENVS=64 MAX_ITERS=5 bash scripts/reinforcement_learning/rsl_rl/train_velstand_nav.sh
+#   REWARD_VERSION=v2b bash scripts/reinforcement_learning/rsl_rl/train_velstand_nav.sh
+# Velstand often fails to start walking at the tutorial's 0.15 m/s.
 # Settings, as variables in front of the command:
 #   NUM_ENVS=4096   MAX_ITERS=3000   the tutorial's smaller configuration
 #   EPISODE_S=20                     the tutorial's episode length [s]
@@ -26,8 +30,21 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 SELF="$ROOT/scripts/reinforcement_learning/rsl_rl/$(basename "${BASH_SOURCE[0]}")"
-export NUM_ENVS=${NUM_ENVS:-4096} MAX_ITERS=${MAX_ITERS:-3000} EPISODE_S=${EPISODE_S:-20} MIN_SPEED=${MIN_SPEED:-0.2} SEED=${SEED:-42}
-export SESSION=${SESSION:-nav} RUN_NAME=${RUN_NAME:-velstand_ep$EPISODE_S}
+export REWARD_VERSION=${REWARD_VERSION:-v1}
+presets=backlash
+case "$REWARD_VERSION" in
+    v1)
+        export NUM_ENVS=${NUM_ENVS:-4096} MAX_ITERS=${MAX_ITERS:-3000} EPISODE_S=${EPISODE_S:-20}
+        export SESSION=${SESSION:-nav} RUN_NAME=${RUN_NAME:-velstand_ep$EPISODE_S}
+        ;;
+    v2a|v2b)
+        presets+=",velstand_$REWARD_VERSION"
+        export NUM_ENVS=${NUM_ENVS:-8192} MAX_ITERS=${MAX_ITERS:-1200} EPISODE_S=${EPISODE_S:-40}
+        export SESSION=${SESSION:-nav_$REWARD_VERSION} RUN_NAME=${RUN_NAME:-velstand_ep${EPISODE_S}_$REWARD_VERSION}
+        ;;
+    *) echo "REWARD_VERSION must be v1, v2a or v2b" >&2; exit 2 ;;
+esac
+export MIN_SPEED=${MIN_SPEED:-0.2} SEED=${SEED:-42}
 export WALKER=${WALKER:-/root/policies/velstand/policy.pt} BACKUP_DIR=${BACKUP_DIR:-/workspace} BACKUP_EVERY=${BACKUP_EVERY:-300}
 export LOGGER=${LOGGER:-wandb} WANDB_PROJECT=${WANDB_PROJECT:-microduck-nav} WANDB_MODE=${WANDB_MODE:-online}
 EXPERIMENT=microduck_obstacle_avoidance_tof_flat_backlash
@@ -62,11 +79,11 @@ sys.exit("no saved login") if wandb.api.api_key is None else print(wandb.Api(tim
     mkdir -p logs
     # A running tmux server does not pass on new variables, so spell them out.
     variables=()
-    for name in NUM_ENVS MAX_ITERS EPISODE_S MIN_SPEED SEED SESSION RUN_NAME WALKER BACKUP_DIR BACKUP_EVERY LOGGER WANDB_PROJECT WANDB_MODE LOG; do
+    for name in REWARD_VERSION NUM_ENVS MAX_ITERS EPISODE_S MIN_SPEED SEED SESSION RUN_NAME WALKER BACKUP_DIR BACKUP_EVERY LOGGER WANDB_PROJECT WANDB_MODE LOG; do
         variables+=("$name=${!name}")
     done
     tmux new-session -d -s "$SESSION" "$(printf '%q ' env "${variables[@]}" bash "$SELF" --inside-tmux)"
-    echo "Training started in tmux session '$SESSION': $NUM_ENVS envs, $MAX_ITERS iterations, ${EPISODE_S}s episodes, requests from $MIN_SPEED m/s."
+    echo "Training $REWARD_VERSION in tmux session '$SESSION': $NUM_ENVS envs, $MAX_ITERS iterations, ${EPISODE_S}s episodes, requests from $MIN_SPEED m/s."
     echo "  watch:        tmux attach -t $SESSION     (leave with Ctrl-b, then d; training continues)"
     echo "  watch log:    tail -f $LOG"
     echo "  stop:         attach, then Ctrl-C"
@@ -81,11 +98,24 @@ backup() {
     local run
     run=$(find "logs/rsl_rl/$EXPERIMENT" -mindepth 1 -maxdepth 1 -type d -name "*_$RUN_NAME" -newer "$LOG.start" 2>/dev/null | sort | tail -1)
     [ -n "$run" ] || return 0
-    cp "$LOG" "$run/console.log"
-    # Object storage does not keep modification times, so compare sizes.
-    mkdir -p "$BACKUP_DIR/$EXPERIMENT"
-    rsync -r --size-only --inplace "$run" "$BACKUP_DIR/$EXPERIMENT/"
-    echo "$BACKUP_DIR/$EXPERIMENT/$(basename "$run")"
+    cp "$LOG" "$run/console.log" || return 1
+    # GeeseFS rejects chmod and does not preserve timestamps. Copy only file contents.
+    python3 - "$run" "$BACKUP_DIR/$EXPERIMENT" <<'PY' || return 1
+import shutil
+import sys
+from pathlib import Path
+
+source, destination = map(Path, sys.argv[1:])
+for path in source.rglob("*"):
+    if not path.is_file():
+        continue
+    target = destination / source.name / path.relative_to(source)
+    if target.exists() and target.stat().st_size == path.stat().st_size:
+        continue
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(path, target)
+print(destination / source.name)
+PY
 }
 touch "$LOG.start"
 (while sleep "$BACKUP_EVERY"; do backup >/dev/null || echo "[backup] copy failed, will retry" | tee -a "$LOG"; done) &
@@ -97,7 +127,7 @@ command=("${uv_run[@]}" isaaclab train
     --task IsaacContrib-ObstacleAvoidance-Flat-MicroDuck --rl_library rsl_rl
     --num_envs "$NUM_ENVS" --max_iterations "$MAX_ITERS" --seed "$SEED"
     --device cuda:0 --visualizer none --run_name "$RUN_NAME"
-    --logger "$LOGGER" --log_project_name "$WANDB_PROJECT" presets=backlash
+    --logger "$LOGGER" --log_project_name "$WANDB_PROJECT" "presets=$presets"
     "env.actions.joint_pos.policy_path=$WALKER"
     "env.episode_length_s=$EPISODE_S"
     "env.commands.base_velocity.forward_min_speed=$MIN_SPEED"

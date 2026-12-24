@@ -34,6 +34,24 @@ from isaaclab_tasks.utils.parse_cfg import load_cfg_from_registry, parse_env_cfg
 TASK = "IsaacContrib-ObstacleAvoidance-Flat-MicroDuck"
 
 
+def test_velstand_reward_presets_preserve_the_baseline_and_isolate_the_residual():
+    """The launcher can opt into each ablation without changing the existing backlash rewards."""
+    v1, v2a, v2b = [
+        parse_env_cfg(TASK, device="cpu", overrides=(f"presets=backlash{suffix}",)).rewards
+        for suffix in ("", ",velstand_v2a", ",velstand_v2b")
+    ]
+    assert v1.progress.weight == 5.0
+    assert not hasattr(v1, "goal_progress")
+    assert not hasattr(v2a, "clear_path_residual")
+    assert v2b.clear_path_residual.weight < 0
+    for rewards in (v2a, v2b):
+        assert 0 < rewards.progress.weight < v1.progress.weight
+        assert rewards.progress.weight + rewards.goal_progress.weight == v1.progress.weight
+        assert rewards.goal_arrival.weight == v1.goal_arrival.weight
+        assert rewards.approach.weight == v1.approach.weight
+        assert rewards.failure.weight == v1.failure.weight
+
+
 def test_navigation_scene_combines_public_props_and_primitives():
     """Config composition needs no local manifest or prepared asset bundle."""
     cfg = parse_env_cfg(TASK, device="cpu", overrides=("presets=backlash",))

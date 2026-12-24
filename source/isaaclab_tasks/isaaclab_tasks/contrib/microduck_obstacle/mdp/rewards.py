@@ -196,9 +196,8 @@ class NavigationObstacleBypass(ManagerTermBase):
         self._pending.zero_()
 
 
-def navigation_gated_progress(env: ManagerBasedRLEnv) -> torch.Tensor:
-    """Reward positive progress when measured and executed motion avoid closing risk."""
-    raw = navigation_progress(env)
+def _gate_positive_progress(env: ManagerBasedRLEnv, raw: torch.Tensor) -> torch.Tensor:
+    """Reduce only positive credit when measured or executed motion closes on an obstacle."""
     risk = obstacle_approach_risk(
         env,
         safety_distance=0.2,
@@ -208,6 +207,68 @@ def navigation_gated_progress(env: ManagerBasedRLEnv) -> torch.Tensor:
         commanded_risk_weight=0.0,
     )
     return torch.where(raw > 0, raw * (1.0 - risk), raw)
+
+
+def navigation_gated_progress(env: ManagerBasedRLEnv) -> torch.Tensor:
+    """Reward positive progress when measured and executed motion avoid closing risk."""
+    return _gate_positive_progress(env, navigation_progress(env))
+
+
+def _active_destination(env: ManagerBasedRLEnv) -> torch.Tensor:
+    """Include the step entering the goal, then respect the command's arrival latch."""
+    command = env.command_manager.get_term("base_velocity")
+    safe = ~env.termination_manager.terminated & ~env.termination_manager.get_term("field_boundary")
+    return command.is_destination_env & ~command.destination_reached & safe
+
+
+class NavigationGoalProgress(ManagerTermBase):
+    """Signed reduction in world XY goal distance, normalized by a fixed speed [m/s].
+
+    The reward manager integrates rates over step_dt. At the reference speed,
+    one second of unobstructed progress earns one unit before weighting.
+    """
+
+    def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRLEnv):
+        super().__init__(cfg, env)
+        self._previous_xy = env.scene["robot"].data.root_link_pos_w.torch[:, :2].clone()
+
+    def reset(self, env_ids: Sequence[int] | None = None) -> None:
+        # The new robot pose is available here, but the new destination is sampled later.
+        ids = slice(None) if env_ids is None else env_ids
+        self._previous_xy[ids] = self._env.scene["robot"].data.root_link_pos_w.torch[ids, :2]
+
+    def __call__(self, env: ManagerBasedRLEnv, reference_speed: float) -> torch.Tensor:
+        if not math.isfinite(reference_speed) or reference_speed <= 0.0:
+            raise ValueError("Goal progress requires a finite positive reference speed.")
+        goal = env.command_manager.get_term("base_velocity").destination_w[:, :2]
+        position = env.scene["robot"].data.root_link_pos_w.torch[:, :2]
+        delta = (goal - self._previous_xy).norm(dim=-1) - (goal - position).norm(dim=-1)
+        self._previous_xy.copy_(position)
+        progress = _gate_positive_progress(env, delta / (reference_speed * env.step_dt))
+        return torch.where(_active_destination(env) & torch.isfinite(progress), progress, 0.0)
+
+
+def navigation_clear_path_residual(env: ManagerBasedRLEnv, clear_distance: float) -> torch.Tensor:
+    """Squared normalized PPO residual when both the goal segment and requested arc are clear.
+
+    Use enclosing circles for boxes so a corner can never be mistaken for free space.
+    The training-only gate releases steering even for a blockage beyond the local arc.
+    """
+    if not math.isfinite(clear_distance) or clear_distance < 0.0:
+        raise ValueError("Clear-path residual requires a finite nonnegative clearance.")
+    position = env.scene["robot"].data.root_link_pos_w.torch[:, :2]
+    segment = env.command_manager.get_term("base_velocity").destination_w[:, :2] - position
+    centers, _, half_sizes, radii = obstacle_geometry(env)
+    offsets = centers[..., :2] - position[:, None]
+    fraction = (offsets * segment[:, None]).sum(dim=-1) / segment.square().sum(dim=-1, keepdim=True).clamp_min(1e-8)
+    nearest = offsets - fraction.clamp(0.0, 1.0)[..., None] * segment[:, None]
+    bounds = torch.where(radii > 0.0, radii, half_sizes.norm(dim=-1))
+    clearance = (nearest.norm(dim=-1) - bounds - 0.12).amin(dim=-1)
+    requested = env.command_manager.get_command("base_velocity")
+    active = _active_destination(env) & (requested.abs().sum(dim=-1) > 0.0)
+    clear = (clearance >= clear_distance) & (requested_path_clearance(env) >= clear_distance)
+    # The joint action term stores the velocity sent to the walker. The manager retains PPO's residual.
+    return torch.where(active & clear, env.action_manager.action.square().sum(dim=-1), 0.0)
 
 
 def navigation_velocity_tracking(

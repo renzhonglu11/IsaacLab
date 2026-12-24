@@ -18,7 +18,9 @@ from isaaclab_tasks.contrib.microduck_obstacle.mdp.events import OBSTACLE_CELLS,
 from isaaclab_tasks.contrib.microduck_obstacle.mdp.geometry import ObstacleFootprintCfg, requested_path_clearance
 from isaaclab_tasks.contrib.microduck_obstacle.mdp.rewards import (
     NavigationGoalArrival,
+    NavigationGoalProgress,
     NavigationObstacleBypass,
+    navigation_clear_path_residual,
     navigation_gated_progress,
     navigation_velocity_tracking,
     navigation_yaw_tracking,
@@ -71,6 +73,88 @@ def _make_env(commands, centers, positions=None, headings=None):
         command_manager=SimpleNamespace(get_command=lambda _name: commands),
         action_manager=SimpleNamespace(get_term=lambda _name: SimpleNamespace(velocity_commands=processed_commands)),
     )
+
+
+def _destination_env(count, dt=0.02):
+    env = _make_env([(0.25, 0.0, 0.0)] * count, [(10.0, 10.0, 0.0)] * count)
+    env.num_envs, env.step_dt = count, dt
+    boundary = torch.zeros(count, dtype=torch.bool)
+    env.termination_manager = SimpleNamespace(terminated=boundary.clone(), get_term=lambda name: boundary)
+    command = SimpleNamespace(
+        is_destination_env=torch.ones(count, dtype=torch.bool),
+        destination_w=torch.tensor([[2.0, 0.0, 0.0]] * count),
+        destination_reached=torch.zeros(count, dtype=torch.bool),
+    )
+    env.command_manager.get_term = lambda name: command
+    return env
+
+
+@pytest.mark.parametrize("dt", [0.02, 0.04])
+def test_goal_progress_uses_signed_distance_and_resets_only_the_selected_rows(dt):
+    """Reward net world progress independent of joystick speed, height, and reset order."""
+    env = _destination_env(4, dt)
+    position = env.scene["robot"].data.root_link_pos_w.torch
+    command = env.command_manager.get_term("base_velocity")
+    env.command_manager.get_command("base_velocity")[0, 0] = 0.1
+    progress = NavigationGoalProgress(RewardTermCfg(func=NavigationGoalProgress, weight=4.0), env)
+    progress.reset()
+    position[0, 0], position[1, 0] = 0.25 * dt, -0.25 * dt
+    position[2] = torch.tensor([2.0, 2.0, 0.1])  # Same radius, different azimuth.
+    position[3, 2] = 0.1
+    # Compare integrated credit so float32 distance rounding is not amplified by 1/dt.
+    torch.testing.assert_close(progress(env, 0.25) * dt, torch.tensor([dt, -dt, 0.0, 0.0]), atol=1e-6, rtol=0)
+
+    # Reset moves only row 0. The command manager replaces its old goal after reward reset.
+    position[0, 0] = 5.0
+    progress.reset(torch.tensor([0]))
+    command.destination_w[0, 0] = 3.0
+    position[0, 0] -= 0.25 * dt
+    position[1, 0] += 0.25 * dt
+    torch.testing.assert_close(progress(env, 0.25) * dt, torch.tensor([dt, dt, 0.0, 0.0]))
+    assert not progress(env, 0.25).any()
+
+
+def test_goal_progress_gates_closing_risk_failures_and_latched_goals():
+    """Suppress dangerous advances but keep retreat costs, and stop paying after arrival."""
+    env = _destination_env(8)
+    position = env.scene["robot"].data.root_link_pos_w.torch
+    command = env.command_manager.get_term("base_velocity")
+    env.scene["cylinder"].data.root_pos_w.torch[:2] = torch.tensor([0.3, 0.0, 0.0])
+    command.destination_reached[2] = True
+    command.is_destination_env[3] = False
+    env.termination_manager.terminated[4] = True
+    env.termination_manager.get_term("field_boundary")[5] = True
+    position[7, 0] = 1.798
+    progress = NavigationGoalProgress(RewardTermCfg(func=NavigationGoalProgress, weight=4.0), env)
+    position[:, 0] += 0.005
+    position[1, 0] = -0.005
+    position[6, 0] = float("nan")
+    expected = torch.tensor([0.0, -env.step_dt, 0.0, 0.0, 0.0, 0.0, 0.0, env.step_dt])
+    torch.testing.assert_close(progress(env, 0.25) * env.step_dt, expected, atol=1e-6, rtol=0)
+    command.destination_reached[7] = True
+    position[7, 0] += 0.005
+    assert not progress(env, 0.25).any()
+
+
+def test_clear_path_residual_uses_ppo_actions_and_releases_obstructed_routes():
+    """Test mirrored actions, a distant obstruction, a turn off the goal line, and stops."""
+    env = _destination_env(9)
+    env.action_manager.action = torch.tensor([[0.5, 0.25, -0.5]] * env.num_envs)
+    env.action_manager.action[1, 1:] *= -1
+    env.action_manager.action[2] = 0.0
+    env.scene["cylinder"].data.root_pos_w.torch[3] = torch.tensor([1.5, 0.0, 0.0])
+    env.scene["cylinder"].data.root_pos_w.torch[4] = torch.tensor([0.0, 0.55, 0.0])
+    request = env.command_manager.get_command("base_velocity")
+    request[4, 2] = math.pi / 2
+    request[5] = 0.0
+    command = env.command_manager.get_term("base_velocity")
+    command.destination_reached[6] = True
+    command.is_destination_env[7] = False
+    # A distant box intersects the goal corridor even though its center lies outside it.
+    env.cfg.obstacle_footprints["obstacle"].size = (0.1, 0.8)
+    env.scene["obstacle"].data.root_pos_w.torch[8] = torch.tensor([1.5, 0.6, 0.0])
+    cost = navigation_clear_path_residual(env, clear_distance=0.25)
+    torch.testing.assert_close(cost, torch.tensor([0.5625, 0.5625, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]))
 
 
 def test_progress_gate_suppresses_only_positive_blocked_progress():
