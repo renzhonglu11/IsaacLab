@@ -28,6 +28,9 @@
 #   MIN_SPEED=0.2                    slowest requested speed [m/s]; the tutorial uses 0.15
 #   SEED=42   SESSION=nav   RUN_NAME=velstand_ep20
 #   WALKER=/root/policies/velstand/policy.pt   BACKUP_DIR=/workspace   BACKUP_EVERY=300
+#   CHECKPOINT=/path/to/model_399.pt optional checkpoint to resume; MAX_ITERS is additional iters
+#   RESUME_OPTIMIZER=1               1 restores optimizer state with CHECKPOINT; 0 resets optimizer
+#   CLEAR_PATH_WEIGHT=-1.5           optional override for env.rewards.clear_path_residual.weight
 #   LOGGER=wandb                     or tensorboard; wandb writes the TensorBoard files too
 #   WANDB_PROJECT=microduck-nav      WANDB_MODE=online (offline: keep the wandb files local)
 #
@@ -57,7 +60,12 @@ case "$REWARD_VERSION" in
 esac
 export MIN_SPEED=${MIN_SPEED:-0.2} SEED=${SEED:-42}
 export WALKER=${WALKER:-/root/policies/velstand/policy.pt} BACKUP_DIR=${BACKUP_DIR:-/workspace} BACKUP_EVERY=${BACKUP_EVERY:-300}
+export CHECKPOINT=${CHECKPOINT:-} RESUME_OPTIMIZER=${RESUME_OPTIMIZER:-1} CLEAR_PATH_WEIGHT=${CLEAR_PATH_WEIGHT:-}
 export LOGGER=${LOGGER:-wandb} WANDB_PROJECT=${WANDB_PROJECT:-microduck-nav} WANDB_MODE=${WANDB_MODE:-online}
+case "$RESUME_OPTIMIZER" in
+    0|1) ;;
+    *) echo "RESUME_OPTIMIZER must be 0 or 1" >&2; exit 2 ;;
+esac
 EXPERIMENT=microduck_obstacle_avoidance_tof_flat_backlash
 uv_run=(uv run --frozen)
 [ "$LOGGER" != wandb ] || uv_run+=(--extra wandb)
@@ -65,6 +73,7 @@ cd "$ROOT"
 
 if [ "${1:-}" != --inside-tmux ]; then
     [ -f "$WALKER" ] || { echo "Walking policy not found: $WALKER"; exit 1; }
+    [ -z "$CHECKPOINT" ] || [ -f "$CHECKPOINT" ] || { echo "Checkpoint not found: $CHECKPOINT"; exit 1; }
     [ -d assets/simready ] || { echo "Obstacle assets missing: $ROOT/assets/simready"; exit 1; }
     [ -d "$BACKUP_DIR" ] || { echo "Backup folder not found: $BACKUP_DIR"; exit 1; }
     if tmux has-session -t "=$SESSION" 2>/dev/null; then
@@ -90,11 +99,13 @@ sys.exit("no saved login") if wandb.api.api_key is None else print(wandb.Api(tim
     mkdir -p logs
     # A running tmux server does not pass on new variables, so spell them out.
     variables=()
-    for name in REWARD_VERSION NUM_ENVS MAX_ITERS EPISODE_S MIN_SPEED SEED SESSION RUN_NAME WALKER BACKUP_DIR BACKUP_EVERY LOGGER WANDB_PROJECT WANDB_MODE LOG; do
+    for name in REWARD_VERSION NUM_ENVS MAX_ITERS EPISODE_S MIN_SPEED SEED SESSION RUN_NAME WALKER BACKUP_DIR BACKUP_EVERY CHECKPOINT RESUME_OPTIMIZER CLEAR_PATH_WEIGHT LOGGER WANDB_PROJECT WANDB_MODE LOG; do
         variables+=("$name=${!name}")
     done
     tmux new-session -d -s "$SESSION" "$(printf '%q ' env "${variables[@]}" bash "$SELF" --inside-tmux)"
     echo "Training $REWARD_VERSION in tmux session '$SESSION': $NUM_ENVS envs, $MAX_ITERS iterations, ${EPISODE_S}s episodes, requests from $MIN_SPEED m/s."
+    [ -z "$CHECKPOINT" ] || echo "  resume from:  $CHECKPOINT (resume_optimizer=$RESUME_OPTIMIZER)"
+    [ -z "$CLEAR_PATH_WEIGHT" ] || echo "  clear_path:   weight=$CLEAR_PATH_WEIGHT"
     echo "  watch:        tmux attach -t $SESSION     (leave with Ctrl-b, then d; training continues)"
     echo "  watch log:    tail -f $LOG"
     echo "  stop:         attach, then Ctrl-C"
@@ -138,14 +149,23 @@ command=("${uv_run[@]}" isaaclab train
     --task IsaacContrib-ObstacleAvoidance-Flat-MicroDuck --rl_library rsl_rl
     --num_envs "$NUM_ENVS" --max_iterations "$MAX_ITERS" --seed "$SEED"
     --device cuda:0 --visualizer none --run_name "$RUN_NAME"
-    --logger "$LOGGER" --log_project_name "$WANDB_PROJECT" "presets=$presets"
+    --logger "$LOGGER" --log_project_name "$WANDB_PROJECT")
+if [ -n "$CHECKPOINT" ]; then
+    command+=(--checkpoint "$CHECKPOINT")
+    [ "$RESUME_OPTIMIZER" = 1 ] || command+=(--no-resume_optimizer_state)
+fi
+command+=("presets=$presets"
     "env.actions.joint_pos.policy_path=$WALKER"
     "env.episode_length_s=$EPISODE_S"
     "env.commands.base_velocity.forward_min_speed=$MIN_SPEED"
     "env.sim.physics.collision_cfg.max_triangle_pairs=$((320000000 * scale / 16384))"
     "env.sim.physics.collision_cfg.rigid_contact_max=$((16000000 * scale / 16384))")
+if [ -n "$CLEAR_PATH_WEIGHT" ]; then
+    command+=("env.rewards.clear_path_residual.weight=$CLEAR_PATH_WEIGHT")
+fi
 {
     echo "commit $(git rev-parse --short HEAD), walker $(sha256sum "$WALKER")"
+    [ -z "$CHECKPOINT" ] || echo "checkpoint $(sha256sum "$CHECKPOINT"), resume_optimizer=$RESUME_OPTIMIZER"
     printf '%q ' "${command[@]}"
     echo
 } | tee -a "$LOG"
